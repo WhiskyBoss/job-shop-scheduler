@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>零工式排程 Job-Shop Scheduler</title>
+<style>
+:root{--bg:#101820;--panel:#1b2836;--panel2:#14202e;--ink:#e6edf3;--muted:#93a5b5;--acc:#2dd4bf;--acc2:#fbbf24;--ok:#4ade80;--line:#2c3e50}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI","Noto Sans TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header{padding:20px 16px 8px;max-width:1100px;margin:auto}h1{margin:0;font-size:clamp(1.4rem,4vw,2.1rem)}h1 .en{color:var(--acc);font-size:.62em;display:block;letter-spacing:.04em}
+.sub{color:var(--muted);max-width:780px}main{max-width:1100px;margin:auto;padding:12px 16px 32px;display:grid;gap:14px}
+@media(min-width:860px){main{grid-template-columns:320px 1fr}.wide{grid-column:1/-1}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
+.card h2{margin:0 0 10px;font-size:1.05rem;color:var(--acc)}
+label{display:block;font-size:.88rem;color:var(--muted);margin:10px 0 2px}label b{color:var(--ink);float:right}
+input[type=range]{width:100%;accent-color:var(--acc)}input[type=number],select{width:100%;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);color:var(--ink)}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+button{flex:1 1 46%;padding:10px 8px;border:0;border-radius:10px;background:var(--acc);color:#04211c;font-weight:700;cursor:pointer;font-size:.95rem}
+button.alt{background:var(--panel2);color:var(--ink);border:1px solid var(--line)}button:active{transform:scale(.98)}
+canvas{width:100%;height:auto;display:block;background:#0c141d;border-radius:10px;border:1px solid var(--line)}
+.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}@media(min-width:560px){.stats{grid-template-columns:repeat(4,1fr)}}
+.stat{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px;text-align:center}
+.stat .v{font-size:1.35rem;font-weight:800;color:var(--acc2)}.stat .k{font-size:.78rem;color:var(--muted)}
+#status{color:var(--ok);min-height:1.4em;font-size:.92rem}
+#detail{font-family:ui-monospace,Menlo,monospace;font-size:.84rem;white-space:pre-wrap;word-break:break-all;color:var(--muted)}
+code{background:var(--panel2);padding:1px 6px;border-radius:6px;color:var(--acc2)}
+footer{max-width:1100px;margin:auto;padding:0 16px 28px;color:var(--muted);font-size:.82rem;border-top:1px solid var(--line)}
+.tag{display:inline-block;background:#0b2e2a;color:var(--acc);border:1px solid var(--acc);border-radius:999px;padding:0 8px;font-size:.75rem}
+</style>
+</head>
+<body>
+<header>
+<h1>零工式排程<span class="en">JOB-SHOP SCHEDULER</span></h1>
+<p class="sub">每件工作依自己的順序拜訪每台機器，同一台機器一次只能做一件工序，目標是縮短總完工時間（makespan）。
+本頁以<b>析取圖（disjunctive graph）</b>模型表示排程：固定每台機器的工序順序後，完工時間就是圖上最長路徑；
+再以<b>瓶頸移位啟發法</b>只在關鍵路徑的機器區塊內重排順序。工序時間為隨機產生的<span class="tag">教學模型 / 範例資料</span>。</p>
+</header>
+<main>
+<section class="card">
+<h2>控制面板</h2>
+<label>工作數 <b id="vJobs">6</b></label><input type="range" id="rngJobs" min="3" max="10" value="6">
+<label>機器數 <b id="vMach">5</b></label><input type="range" id="rngMach" min="3" max="8" value="5">
+<label>派工規則（初始解）</label>
+<select id="selRule">
+<option value="MWKR">MWKR（剩餘工作量最大優先）</option>
+<option value="SPT">SPT（加工時間最短優先）</option>
+<option value="LPT">LPT（加工時間最長優先）</option>
+<option value="MOR">MOR（剩餘工序數最多優先）</option>
+<option value="FIFO">FIFO（工作編號優先）</option>
+</select>
+<label>隨機種子</label><input type="number" id="inpSeed" value="42">
+<div class="btns">
+<button id="btnGen">產生新實例</button>
+<button id="btnDispatch" class="alt">① 派工規則排程</button>
+<button id="btnImprove">② 瓶頸移位改良</button>
+<button id="btnExact" class="alt">精確解（小實例）</button>
+</div>
+<p id="status"></p>
+<h2>工序表（機器：時間）</h2>
+<div id="detail">尚未產生</div>
+</section>
+<section class="card">
+<h2>甘特圖（列＝機器，顏色＝工作，白框＝關鍵路徑工序）</h2>
+<canvas id="gantt" width="760" height="420"></canvas>
+<div class="stats" style="margin-top:12px">
+<div class="stat"><div class="v" id="st1">–</div><div class="k">Makespan</div></div>
+<div class="stat"><div class="v" id="st2">–</div><div class="k">下界 max（工作，機器）</div></div>
+<div class="stat"><div class="v" id="st3">–</div><div class="k">與下界差距</div></div>
+<div class="stat"><div class="v" id="st4">–</div><div class="k">關鍵路徑工序數</div></div>
+</div>
+</section>
+<section class="card wide">
+<h2>演算法說明</h2>
+<p><b>析取圖</b>：每個工序是一個節點，權重為加工時間；同工作相鄰工序間有固定方向的邊（技術順序），
+同機器的工序間原本是無向的「析取邊」，選定機器順序即定向。若定向後出現有向環，該順序不可行；
+否則每個工序的最早開始時間是最長路徑長度，makespan 為最長路徑（關鍵路徑）總長。</p>
+<p><b>瓶頸移位（shifting bottleneck 精神）</b>：只有關鍵路徑上、同一台機器的連續工序區塊（critical block）
+重排才可能縮短 makespan——非關鍵工序怎麼挪都不影響總長。本頁鄰域取區塊內所有插入移動與首尾交換
+（Nowicki–Smutnicki 鄰域的擴充），逐一以最長路徑重新評估、拒絕成環鄰居，採最佳改良迭代至局部最佳。</p>
+<p><b>下界</b>：<code>max(每件工作總加工時間, 每台機器總負荷)</code>，是有效下界但常偏鬆。
+小實例（機器順序組合數 ≤ 500000）可枚舉全部機器排列求精確最佳解對照。</p>
+</section>
+</main>
+<footer>
+<p><b>免責聲明</b>：本網站為非營利教育用途的教學示範，工作、機器與加工時間皆為隨機產生的範例資料，
+排程結果僅供學習排程理論與啟發法之用，不代表任何真實工廠產能，不構成生產或營運決策建議。</p>
+</footer>
+<script>
+"use strict";
+function mulberry32(a){a|=0;return function(){a=a+0x6D2B79F5|0;var t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+/* jobs[j] = [{machine,p},...] in route order; op id = j*nMach+step */
+function makeInstance(nJobs,nMach,seed){
+  var rng=mulberry32(seed),jobs=[];
+  for(var j=0;j<nJobs;j++){
+    var ms=[];for(var m=0;m<nMach;m++)ms.push(m);
+    for(var k=ms.length-1;k>0;k--){var t=Math.floor(rng()*(k+1)),tmp=ms[k];ms[k]=ms[t];ms[t]=tmp;}
+    jobs.push(ms.map(function(m){return {machine:m,p:2+Math.floor(rng()*9)};}));
+  }
+  return {nJobs:nJobs,nMach:nMach,jobs:jobs};
+}
+function opOf(inst,id){var j=Math.floor(id/inst.nMach),s=id%inst.nMach;
+  return {id:id,job:j,step:s,machine:inst.jobs[j][s].machine,p:inst.jobs[j][s].p};}
+function lowerBound(inst){
+  var lb=0,j,m;
+  for(j=0;j<inst.nJobs;j++)lb=Math.max(lb,inst.jobs[j].reduce(function(s,o){return s+o.p;},0));
+  for(m=0;m<inst.nMach;m++){var load=0;
+    for(j=0;j<inst.nJobs;j++)inst.jobs[j].forEach(function(o){if(o.machine===m)load+=o.p;});
+    lb=Math.max(lb,load);}
+  return lb;
+}
+/* Longest path in disjunctive graph given machine orders.
+   Returns null if orders create a directed cycle (infeasible). */
+function schedule(inst,orders){
+  var N=inst.nJobs*inst.nMach,preds=[],succs=[],proc=new Array(N),i,j,s2;
+  for(i=0;i<N;i++){preds.push([]);succs.push([]);}
+  for(j=0;j<inst.nJobs;j++)for(s2=0;s2<inst.nMach;s2++)proc[j*inst.nMach+s2]=inst.jobs[j][s2].p;
+  function edge(a,b){preds[b].push(a);succs[a].push(b);}
+  for(j=0;j<inst.nJobs;j++)for(s2=1;s2<inst.nMach;s2++)edge(j*inst.nMach+s2-1,j*inst.nMach+s2);
+  orders.forEach(function(seq){for(var k=1;k<seq.length;k++)edge(seq[k-1],seq[k]);});
+  var indeg=preds.map(function(p){return p.length;});
+  var start=new Array(N).fill(0),finish=new Array(N).fill(0),via=new Array(N).fill(-1);
+  var queue=[];for(i=0;i<N;i++)if(indeg[i]===0)queue.push(i);
+  var done=0,head=0;
+  while(head<queue.length){
+    var u=queue[head++];done++;
+    finish[u]=start[u]+proc[u];
+    var sc=succs[u];
+    for(var t=0;t<sc.length;t++){
+      var v=sc[t];
+      if(finish[u]>start[v]){start[v]=finish[u];via[v]=u;}
+      if(--indeg[v]===0)queue.push(v);
+    }
+  }
+  if(done<N)return null;
+  var makespan=0,last=-1;
+  for(i=0;i<N;i++)if(finish[i]>makespan){makespan=finish[i];last=i;}
+  var cp=[],cur=last;
+  while(cur!==-1){cp.unshift(cur);cur=via[cur];}
+  return {start:start,finish:finish,makespan:makespan,criticalPath:cp};
+}
+function ordersFromRule(inst,rule){
+  var step=new Array(inst.nJobs).fill(0);
+  var jobReady=new Array(inst.nJobs).fill(0),machReady=new Array(inst.nMach).fill(0);
+  var remainWork=inst.jobs.map(function(job){return job.reduce(function(s,o){return s+o.p;},0);});
+  var orders=[];for(var m=0;m<inst.nMach;m++)orders.push([]);
+  function priority(j){
+    var o=inst.jobs[j][step[j]];
+    switch(rule){
+      case "SPT":return o.p;
+      case "LPT":return -o.p;
+      case "MOR":return -(inst.nMach-step[j]);
+      case "FIFO":return j;
+      default:return -remainWork[j]; /* MWKR */
+    }
+  }
+  for(var placed=0;placed<inst.nJobs*inst.nMach;placed++){
+    var bestJ=-1,bestKey=Infinity;
+    for(var j=0;j<inst.nJobs;j++){
+      if(step[j]>=inst.nMach)continue;
+      var key=priority(j);
+      if(key<bestKey-1e-12||(Math.abs(key-bestKey)<=1e-12&&j<bestJ)){bestKey=key;bestJ=j;}
+    }
+    var op=inst.jobs[bestJ][step[bestJ]];
+    var st=Math.max(jobReady[bestJ],machReady[op.machine]);
+    jobReady[bestJ]=st+op.p;machReady[op.machine]=st+op.p;
+    remainWork[bestJ]-=op.p;
+    orders[op.machine].push(bestJ*inst.nMach+step[bestJ]);
+    step[bestJ]++;
+  }
+  return orders;
+}
+/* Critical blocks: maximal runs of consecutive critical ops on one machine. */
+function criticalBlocks(inst,sched){
+  var blocks=[],cur=[];
+  sched.criticalPath.forEach(function(id){
+    var m=opOf(inst,id).machine;
+    if(cur.length&&opOf(inst,cur[cur.length-1]).machine!==m){blocks.push(cur);cur=[];}
+    cur.push(id);
+  });
+  if(cur.length)blocks.push(cur);
+  return blocks.filter(function(b){return b.length>=2;});
+}
+function neighbors(inst,orders,sched){
+  var out=[],seen={};
+  function push(cand){
+    var key=cand.map(function(s){return s.join(",");}).join("|");
+    if(!seen[key]){seen[key]=1;out.push(cand);}
+  }
+  criticalBlocks(inst,sched).forEach(function(block){
+    var m=opOf(inst,block[0]).machine,seq=orders[m];
+    var idx=block.map(function(id){return seq.indexOf(id);});
+    var lo=Math.min.apply(null,idx),hi=Math.max.apply(null,idx);
+    /* insert moves inside the block span */
+    for(var a=lo;a<=hi;a++)for(var b=lo;b<=hi;b++){
+      if(a===b)continue;
+      var cand=orders.map(function(s){return s.slice();});
+      var moved=cand[m].splice(a,1)[0];cand[m].splice(b,0,moved);
+      push(cand);
+    }
+  });
+  return out;
+}
+function localSearch(inst,orders){
+  var cur=orders.map(function(s){return s.slice();});
+  var sched=schedule(inst,cur);
+  if(!sched)throw new Error("localSearch: initial orders infeasible (cycle)");
+  var history=[sched.makespan];
+  for(var iter=0;iter<300;iter++){
+    var best=null,bestMs=sched.makespan;
+    neighbors(inst,cur,sched).forEach(function(cand){
+      var s=schedule(inst,cand);
+      if(s&&s.makespan<bestMs){bestMs=s.makespan;best=cand;}
+    });
+    if(!best)break;
+    cur=best;sched=schedule(inst,cur);history.push(sched.makespan);
+  }
+  return {orders:cur,makespan:sched.makespan,schedule:sched,history:history};
+}
+function factorial(n){var r=1;for(var i=2;i<=n;i++)r*=i;return r;}
+function exactOptimal(inst){
+  var combos=Math.pow(factorial(inst.nJobs),inst.nMach);
+  if(combos>500000)throw new Error("exactOptimal: too many machine-order combinations ("+combos+")");
+  var perMachine=[];
+  for(var m=0;m<inst.nMach;m++){
+    var ids=[];
+    for(var j=0;j<inst.nJobs;j++)for(var s=0;s<inst.nMach;s++)
+      if(inst.jobs[j][s].machine===m)ids.push(j*inst.nMach+s);
+    perMachine.push(ids);
+  }
+  var best={makespan:Infinity,orders:null};
+  function perms(arr){var res=[];
+    (function rec(a,l){if(l===a.length){res.push(a.slice());return;}
+      for(var k=l;k<a.length;k++){var t=a[l];a[l]=a[k];a[k]=t;rec(a,l+1);t=a[l];a[l]=a[k];a[k]=t;}})(arr.slice(),0);
+    return res;}
+  var allPerms=perMachine.map(perms);
+  (function rec(m,chosen){
+    if(m===inst.nMach){
+      var s=schedule(inst,chosen);
+      if(s&&s.makespan<best.makespan)best={makespan:s.makespan,orders:chosen.map(function(x){return x.slice();})};
+      return;
+    }
+    allPerms[m].forEach(function(p){chosen.push(p);rec(m+1,chosen);chosen.pop();});
+  })(0,[]);
+  return best;
+}
+/* ---------- UI ---------- */
+var COLORS=["#2dd4bf","#fbbf24","#f472b6","#60a5fa","#a78bfa","#4ade80","#fb7185","#facc15","#34d399","#e879f9"];
+var state={inst:null,orders:null,sched:null,stage:"none"};
+function $(id){return document.getElementById(id);}
+function draw(){
+  var cv=$("gantt");if(!cv)return;
+  var ctx=null;try{ctx=cv.getContext("2d");}catch(e){ctx=null;}
+  if(!ctx||!state.inst)return;
+  var W=cv.width,H=cv.height,inst=state.inst;
+  ctx.clearRect(0,0,W,H);
+  var left=64,right=16,top=26,rowH=Math.min(52,(H-top-14)/inst.nMach);
+  var ms=state.sched?state.sched.makespan:lowerBound(inst)*1.4;
+  function X(t){return left+(W-left-right)*t/Math.max(ms,1);}
+  ctx.font="12px sans-serif";ctx.textAlign="center";
+  var stepT=Math.max(1,Math.round(ms/10));
+  for(var t=0;t<=ms;t+=stepT){
+    ctx.strokeStyle="#22344a";ctx.beginPath();ctx.moveTo(X(t),top-6);ctx.lineTo(X(t),top+rowH*inst.nMach);ctx.stroke();
+    ctx.fillStyle="#93a5b5";ctx.fillText(String(t),X(t),top-10);
+  }
+  for(var m=0;m<inst.nMach;m++){
+    var y=top+m*rowH;
+    ctx.fillStyle="#e6edf3";ctx.textAlign="right";ctx.fillText("機器 "+(m+1),left-8,y+rowH/2+4);
+    ctx.fillStyle=m%2?"#101c29":"#0c141d";ctx.fillRect(left,y+3,W-left-right,rowH-6);
+  }
+  if(state.sched){
+    var crit={};state.sched.criticalPath.forEach(function(id){crit[id]=1;});
+    for(var id=0;id<inst.nJobs*inst.nMach;id++){
+      var op=opOf(inst,id),y2=top+op.machine*rowH;
+      var x1=X(state.sched.start[id]),x2=X(state.sched.finish[id]);
+      ctx.fillStyle=COLORS[op.job%COLORS.length];
+      ctx.fillRect(x1+1,y2+6,Math.max(3,x2-x1-2),rowH-12);
+      if(crit[id]){ctx.strokeStyle="#ffffff";ctx.lineWidth=2.4;
+        ctx.strokeRect(x1+1,y2+6,Math.max(3,x2-x1-2),rowH-12);}
+      ctx.fillStyle="#0b1220";ctx.font="bold 11px sans-serif";ctx.textAlign="center";
+      if(x2-x1>26)ctx.fillText("J"+(op.job+1), (x1+x2)/2, y2+rowH/2+4);
+    }
+  }
+}
+function refresh(msg){
+  var inst=state.inst,lb=lowerBound(inst);
+  $("st2").textContent=lb;
+  if(state.sched){
+    $("st1").textContent=state.sched.makespan;
+    $("st3").textContent="+"+((state.sched.makespan/lb-1)*100).toFixed(1)+"%";
+    $("st4").textContent=state.sched.criticalPath.length;
+  }else{$("st1").textContent="–";$("st3").textContent="–";$("st4").textContent="–";}
+  $("detail").textContent=inst.jobs.map(function(job,j){
+    return "J"+(j+1)+": "+job.map(function(o){return "M"+(o.machine+1)+":"+o.p;}).join(" → ");
+  }).join("\n");
+  if(msg)$("status").textContent=msg;
+  draw();
+}
+function generate(){
+  var nj=parseInt($("rngJobs").value,10),nm=parseInt($("rngMach").value,10);
+  var seed=parseInt($("inpSeed").value,10)||0;
+  state.inst=makeInstance(nj,nm,seed);state.orders=null;state.sched=null;state.stage="none";
+  refresh("已產生 "+nj+" 件工作 × "+nm+" 台機器的範例實例（種子 "+seed+"），下界 "+lowerBound(state.inst)+"。");
+}
+function runDispatch(){
+  if(!state.inst)generate();
+  var rule=$("selRule").value;
+  state.orders=ordersFromRule(state.inst,rule);
+  state.sched=schedule(state.inst,state.orders);state.stage="dispatch";
+  refresh("派工規則 "+rule+" 完成：makespan "+state.sched.makespan+"（下界 "+lowerBound(state.inst)+"）。");
+}
+function runImprove(){
+  if(!state.orders)runDispatch();
+  var before=state.sched.makespan;
+  var res=localSearch(state.inst,state.orders);
+  state.orders=res.orders;state.sched=res.schedule;state.stage="improved";
+  refresh("瓶頸移位改良完成："+before+" → "+res.makespan+"（"+(res.history.length-1)+" 步接受移動）。");
+}
+function runExact(){
+  if(!state.inst)generate();
+  try{
+    var ex=exactOptimal(state.inst);
+    state.orders=ex.orders;state.sched=schedule(state.inst,ex.orders);state.stage="exact";
+    refresh("精確最佳解：makespan "+ex.makespan+"（下界 "+lowerBound(state.inst)+"）。");
+  }catch(e){refresh("實例太大無法枚舉精確解，請減少工作數或機器數（例如 4×4 以下）。");}
+}
+function bind(){
+  $("rngJobs").addEventListener("input",function(){$("vJobs").textContent=this.value;});
+  $("rngMach").addEventListener("input",function(){$("vMach").textContent=this.value;});
+  $("btnGen").addEventListener("click",generate);
+  $("btnDispatch").addEventListener("click",runDispatch);
+  $("btnImprove").addEventListener("click",runImprove);
+  $("btnExact").addEventListener("click",runExact);
+  generate();runDispatch();
+}
+if(document.getElementById("btnGen"))bind();else document.addEventListener("DOMContentLoaded",bind);
+window.__app={mulberry32:mulberry32,makeInstance:makeInstance,opOf:opOf,lowerBound:lowerBound,
+  schedule:schedule,ordersFromRule:ordersFromRule,criticalBlocks:criticalBlocks,neighbors:neighbors,
+  localSearch:localSearch,exactOptimal:exactOptimal,getState:function(){return state;}};
+</script>
+</body>
+</html>
